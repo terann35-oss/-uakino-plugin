@@ -1,20 +1,43 @@
-// Lampa plugin: UAKino (completed prototype) // Version: 0.2 // Author: ChatGPT (example) // Purpose: prototype Lampa plugin to search UAKino, list catalog, open details and attempt to extract direct video links // NOTE: This is a template. You will likely need to adapt selectors/regex for the real UAKino HTML structure.
+function(){
+    // Реєстрація плагіна в Lampa
+    Lampa.Plugins.add({
+        title: 'UAKino',
+        author: 'Твій нік',
+        version: '1.0',
+        description: 'Плагін для перегляду з сайту UAKino',
+        type: 'video'
+    });
 
-(function(){ 'use strict';
+    // Коли плагін викликають
+    Lampa.Listener.follow('app', function(e){
+        if(e.type == 'start'){
+            console.log('UAKino плагін запущено');
+        }
+    });
 
-const PLUGIN = { title: 'UAKino (prototype)', version: '0.2', author: 'ChatGPT', id: 'uakino.prototype', type: 'video', // If you face CORS issues, set a proxy url like: 'https://api.allorigins.win/raw?url=' proxy: '' }; // --- Helpers ------------------------------------------------- function _fetch(url, opts){ const full = (PLUGIN.proxy ? (PLUGIN.proxy + encodeURIComponent(url)) : url); return fetch(full, opts).then(r => { if(!r.ok) throw new Error('Network response was not ok: ' + r.status); return r.text(); }); } function _abs(base, rel){ try{ return new URL(rel, base).href; }catch(e){ return rel; } } function htmlDecode(input){ if(!input) return ''; return input.replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&quot;/g,'\"').replace(/&lt;/g,'<').replace(/&gt;/g,'>'); } function stripTags(html){ return html.replace(/<[^>]*>/g,'').trim(); } function unescapeUrl(s){ if(!s) return s; return s.replace(/\\u0026/g,'&').replace(/\\/g,''); } function uniqueLinks(arr){ const map = {}; const out = []; for(const i of arr){ if(!i || !i.url) continue; const key = i.url.split('?')[0]; if(!map[key]){ map[key]=true; out.push(i); } } return out; } // --- Core functions ------------------------------------------ // Catalog: list page of movies async function catalog(page){ const pageUrl = `https://uakino.one/page/${page}/`; const html = await _fetch(pageUrl); const items = []; // NOTE: adjust regex/selectors according to real site structure const re = /<div[^>]*class=["']?(?:short-item|video-item)["']?[^>]*>[\s\S]*?<a[^>]*href=["']([^"']+)["'][\s\S]*?<img[^>]*src=["']([^"']+)["'][^>]*alt=["']?([^"'<]+)["']?/gi; let m; while((m = re.exec(html)) !== null){ items.push({ title: htmlDecode(m[3].trim()), url: _abs(pageUrl, m[1]), poster: _abs(pageUrl, m[2]) }); } return {items, next: items.length ? page + 1 : 0}; } // Search async function search(query){ const url = `https://uakino.one/index.php?do=search&subaction=search&q=${encodeURIComponent(query)}`; const html = await _fetch(url); const items = []; const re = /<div[^>]*class=["']?(?:short-item|video-item)["']?[^>]*>[\s\S]*?<a[^>]*href=["']([^"']+)["'][\s\S]*?<img[^>]*src=["']([^"']+)["'][^>]*alt=["']?([^"'<]+)["']?/gi; let m; while((m = re.exec(html)) !== null){ items.push({ title: htmlDecode(m[3].trim()), url: _abs(url, m[1]), poster: _abs(url, m[2]) }); } return items; } // Details: get title, description, poster, and attempt to extract video links async function details(pageUrl){ const html = await _fetch(pageUrl); let title = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [null,''])[1] || ''; title = htmlDecode(title.trim()); let desc = (html.match(/<div[^>]*class=["']?fullstory["']?[^>]*>([\s\S]*?)<\/div>/i) || [null,''])[1] || ''; if(!desc){ desc = (html.match(/<div[^>]*class=["']?description["']?[^>]*>([\s\S]*?)<\/div>/i) || [null,''])[1] || ''; } desc = stripTags(desc); let poster = (html.match(/<div[^>]*class=["']?poster["']?[^>]*>[\s\S]*?<img[^>]*src=["']([^"']+)["']/i) || [null,''])[1] || ''; poster = poster ? _abs(pageUrl, poster) : ''; const links = []; // 1) Try find iframe on the page const ifrMatch = html.match(/<iframe[^>]*src=["']([^"']+)["'][\s\S]*?>/i); if(ifrMatch){ const iframeUrl = _abs(pageUrl, ifrMatch[1]); try{ const iframeHtml = await _fetch(iframeUrl); // search for m3u8/mp4 const m3u8 = iframeHtml.match(/https?:\\/\\/[^'"\\s<>]+\.m3u8[^'"<>\s]*/i) || iframeHtml.match(/https?:\/\/[^'"\s<>]+\.m3u8[^'"<>\s]*/i); const mp4 = iframeHtml.match(/https?:\\/\\/[^'"\\s<>]+\.mp4[^'"<>\s]*/i) || iframeHtml.match(/https?:\/\/[^'"\s<>]+\.mp4[^'"<>\s]*/i); if(m3u8) links.push({url: unescapeUrl(m3u8[0]), type: 'hls', title: 'HLS stream'}); if(mp4) links.push({url: unescapeUrl(mp4[0]), type: 'mp4', title: 'MP4 file'}); // look for JSON endpoints inside iframe const jsonUrl = iframeHtml.match(/(https?:\/\/[^"']+(?:player|get)[^"']+\.(?:php|json)[^"']*)/i); if(jsonUrl){ try{ const jtxt = await _fetch(jsonUrl[1]); const jmatch = jtxt.match(/https?:\\/\\/[^'"\\s<>]+\.(?:m3u8|mp4)[^'"\s<>]*/i) || jtxt.match(/https?:\/\/[^'"\s<>]+\.(?:m3u8|mp4)[^'"\s<>]*/i); if(jmatch) links.push({url: unescapeUrl(jmatch[0]), type: jmatch[0].includes('.m3u8') ? 'hls' : 'mp4'}); }catch(e){/* ignore */} } }catch(e){ // iframe fetch failed } } // 2) find direct links on the page itself const direct = html.match(/https?:\/\/[^\"'\s<>]+\.(?:m3u8|mp4)[^\"'\s<>]*/gi); if(direct){ for(const d of direct) links.push({url: d, type: d.includes('.m3u8') ? 'hls' : 'mp4'}); } const unique = uniqueLinks(links); return { title: title || pageUrl, description: desc || '', poster: poster || '', links: unique }; } // --- Register plugin & expose API --------------------------- try{ if(typeof Lampa !== 'undefined' && Lampa.Plugins){ Lampa.Plugins.add({ title: PLUGIN.title, author: PLUGIN.author, version: PLUGIN.version, type: PLUGIN.type, id: PLUGIN.id }); } // для доступу зсередини Lampa або для налагодження window.UAKINO_PLUGIN = { catalog, search, details, setProxy: function(p){ PLUGIN.proxy = p; } }; console.log('UAKino plugin loaded (prototype)'); }catch(e){ console.error('Error registering UAKino plugin:', e); } 
+    // Функція пошуку фільмів на UAKino
+    function search(query){
+        return fetch('https://uakino.one/index.php?do=search&subaction=search&q=' + encodeURIComponent(query))
+            .then(r => r.text())
+            .then(html => {
+                let results = [];
 
+                // Шукаємо блоки з фільмами
+                let matches = html.matchAll(/<div class="short-item".*?<a href="(.*?)".*?<img src="(.*?)".*?alt="(.*?)"/gs);
+                for (let m of matches) {
+                    results.push({
+                        url: m[1],
+                        poster: m[2],
+                        title: m[3]
+                    });
+                }
+
+                return results;
+            });
+    }
+
+    // Експорт для Lampa
+    Lampa.UAKino = {
+        search
+    };
 })();
-
-/* === Інструкція ===
-
-Розмісти цей файл на хостингу з прямим доступом (GitHub Pages, raw.githack, свій сервер).
-
-У Lampa: Налаштування -> Розширення (Plugins) -> Додати плагін -> Вставити URL на цей .js.
-
-Якщо Lampa не може напряму звертатися до uakino.one через CORS, встанови проксі в самому файлі або використай сторонній проксі (PLUGIN.proxy).
-
-Перезапусти Lampa. Плагін доступний для виклику.
-
-=== Додаткові нотатки === • Якщо плагін не знаходить фільмів, відкрий сторінку у браузері та перевір, яку розмітку має сайт. Підправ регулярні вирази у функціях catalog/search/details. • Деякі плеєри на сайті можуть підвантажувати посилання за допомогою JavaScript (динамічно). Щоб отримати кінцеві URL, знайди в інструментах розробника мережеві запити (Network) і використай їх у плагіні. • Для серіалів (сезони/епізоди) потрібна додаткова логіка: на сторінці серіалу знайти блок із сезонами і епізодами, побудувати структуру {season:{episode: url}} і повертати у форматі, що Lampa очікує. */
-
